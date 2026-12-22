@@ -640,3 +640,42 @@ test('TC-A59 a label link carries the box ID after the #', () => {
   assert.equal(c.askedId(''), '');
   assert.equal(c.askedId('#%E0%A4%A'), '');
 });
+
+
+test('TC-A64 several tools move into one new box, and Undo takes the box back', () => {
+  const r = fresh();
+  for (let i = 0; i < 66; i++) c.addContainer(r, { name: `S${i}` });
+  const bits = ['Straight bit', 'Roundover bit', 'Chamfer bit'].map((name) => c.addItem(r, { name, tier: 'Hand' }));
+  const made = c.itemsInNewBox(r, bits.map((i) => i.uid), { name: 'ROUTER BITS', location: 'Shop wall' }, '2026-12-21');
+  assert.equal(made.box.id, 'WW-067'); assert.equal(made.box.name, 'ROUTER BITS'); assert.equal(made.box.location, 'Shop wall');
+  assert.equal(made.box.model || '', ''); // TC-R181: several tools set no model
+  assert.equal(c.itemsIn(r, 'WW-067').length, 3);
+  assert.deepEqual(bits[0].history, [{ from: 'Loose', to: 'WW-067', date: '2026-12-21' }]);
+  c.undoNewBoxMove(r, made);
+  assert.equal(c.getC(r, 'WW-067'), undefined);
+  assert.ok(bits.every((i) => i.place === null && i.history.length === 0)); assert.equal(r.items.length, 3);
+  assert.equal(c.nextId(r), 'WW-067');
+});
+
+test('TC-A65 one tool moved into a new box sets the Systainer it ships in', () => {
+  const { r, ch } = withChest();
+  const ets = c.addItem(r, { name: 'ETS 125', brand: 'Festool', kind: 'Random orbital sander', place: ch.id });
+  const { box } = c.itemsInNewBox(r, [ets.uid], { name: 'ETS 125', kind: ets.kind }, '2026-12-21');
+  assert.deepEqual([box.model, box.modelFrom], ['sys3-m-187', 'catalog']);
+  assert.deepEqual(ets.history.at(-1), { from: ch.id, to: box.id, date: '2026-12-21' });
+});
+
+test('TC-A66 several tools move into one new drawer, and Undo takes the drawer back', () => {
+  const { r, ch } = withChest();
+  const had = c.compsOf(r, ch.id).filter((k) => k.type === 'D').length;
+  const two = ['Bench chisel 12', 'Bench chisel 19'].map((name) => c.addItem(r, { name, tier: 'Hand' }));
+  const made = c.itemsInNewComp(r, two.map((i) => i.uid), ch.id, { name: 'Chisels' }, '2026-12-21');
+  assert.equal(made.comp.id, `${ch.id}-D${had + 1}`); assert.equal(made.comp.name, 'Chisels');
+  assert.equal(c.itemsIn(r, made.comp.id).length, 2);
+  assert.deepEqual(two[0].history, [{ from: 'Loose', to: made.comp.id, date: '2026-12-21' }]);
+  c.undoNewCompMove(r, made);
+  assert.equal(c.getComp(r, made.comp.id), undefined);
+  assert.ok(two.every((i) => i.place === null && i.history.length === 0));
+  assert.equal(c.addCompartments(r, ch.id, 'D', 1)[0].id, `${ch.id}-D${had + 1}`);
+});
+

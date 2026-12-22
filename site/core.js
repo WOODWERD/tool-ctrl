@@ -206,6 +206,31 @@ export function itemInNewBox(rec, uid, { kindOfBox = 'Systainer', location = '' 
   return { box, undo };
 }
 
+// TC-R180, TC-R181: several recorded tools moved into one new box
+export function itemsInNewBox(rec, uids, { name, kind = '', kindOfBox = 'Systainer', location = '' } = {}, date = isoToday()) {
+  const its = uids.map((u) => getItem(rec, u)).filter(Boolean);
+  const box = addContainer(rec, { name, kind, kindOfBox, location });
+  const ships = its.length === 1 && its[0].brand === 'Festool' && SHIPS_IN[its[0].name]; // TC-R137, one tool only
+  if (ships && takesModel(box)) setModel(rec, box.id, ships, { fromCatalog: true });
+  return { box, undo: moveItems(rec, its.map((i) => i.uid), box.id, date) };
+}
+// TC-R182: the tools go back first, so removing the box takes nothing with it
+export function undoNewBoxMove(rec, { box, undo }) { undoMove(rec, undo); removeNewBox(rec, box.id); }
+
+// TC-R183: several recorded tools moved into one new drawer, tray or bin of a box
+export function itemsInNewComp(rec, uids, cid, { type = 'D', name = '' } = {}, date = isoToday()) {
+  const [comp] = addCompartments(rec, cid, type, 1, [name]);
+  if (!comp) throw new Error(`${cid} can't take another ${COMP_TYPES[type].toLowerCase()}.`);
+  return { comp, undo: moveItems(rec, uids, comp.id, date) };
+}
+// TC-R184: the drawer's number goes back if it was the highest of its kind
+export function undoNewCompMove(rec, { comp, undo }) {
+  undoMove(rec, undo);
+  rec.compartments = rec.compartments.filter((k) => k.id !== comp.id);
+  const box = getC(rec, comp.containerId);
+  if (box && box.cmax[comp.type] === comp.n) box.cmax[comp.type] = comp.n - 1;
+}
+
 // TC-R28: take back a box made moments ago, and its number if it was the highest
 export function removeNewBox(rec, id) {
   const p = parseId(id);

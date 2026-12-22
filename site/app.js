@@ -1028,17 +1028,67 @@ function itemDialog(uid, preset = {}) {
 }
 
 function moveDialog() {
-  const r = rec(), uids = [...S.sel];
-  const places = [...r.containers.filter((b) => b.status === 'active').map((b) => [b.id, b.name]), ...r.compartments.map((k) => [k.id, `${k.name || c.COMP_TYPES[k.type]} · ${c.getC(r, k.containerId)?.name || ''}`])];
-  openDialog(`Move ${uids.length} ${uids.length === 1 ? 'tool' : 'tools'}`, [field('To · a box or drawer ID, or empty for Loose', inp('to', '', { list: 'mvplaces', class: 'in m' })),
-    h('datalist', { id: 'mvplaces' }, places.map(([v, t]) => h('option', { value: v }, t)))], (f) => {
+  const r = rec(), uids = [...S.sel], n = uids.length, nTools = (k) => `${c.fmt(k)} ${k === 1 ? 'tool' : 'tools'}`;
+  const one = n === 1 ? c.getItem(r, uids[0]) : null; // TC-R181
+  const boxes = r.containers.filter((b) => b.status === 'active');
+  const places = [...boxes.map((b) => [b.id, b.name]), ...r.compartments.map((k) => [k.id, `${k.name || c.COMP_TYPES[k.type]} · ${c.getC(r, k.containerId)?.name || ''}`])];
+  const locs = [...new Set(r.containers.map((b) => b.location).filter(Boolean))];
+  // a box by ID, or by its name when only one active box has it
+  const boxOf = (v) => { const t = v.trim().toUpperCase(); return boxes.find((b) => b.id === t) || (boxes.filter((b) => b.name.toUpperCase() === t).length === 1 ? boxes.find((b) => b.name.toUpperCase() === t) : null); };
+  const willBe = h('b', { class: 'mono' }), pre = h('span'), post = h('span');
+  const says = () => {
+    const f = dlg.querySelector('form'), box = boxOf(f.inbox.value), type = f.ctype.value;
+    willBe.textContent = box ? c.compId(box.id, type, (box.cmax[type] || 0) + 1) : '';
+    pre.textContent = box ? `Makes ${c.COMP_TYPES[type].toLowerCase()} ` : 'Give the box, and the new drawer takes its next number.';
+    post.textContent = box ? ` and puts the ${n === 1 ? 'tool' : nTools(n)} in it.` : '';
+  };
+  const panes = {
+    old: h('div', { class: 'col' }, field('To · a box or drawer ID, or empty for Loose', inp('to', '', { list: 'mvplaces', class: 'in m' })),
+      h('datalist', { id: 'mvplaces' }, places.map(([v, t]) => h('option', { value: v }, t)))),
+    box: h('div', { class: 'col', hidden: true }, // TC-R180
+      h('p', { class: 'small', style: 'margin:0' }, 'Makes box ', h('b', { class: 'mono' }, c.nextId(r)), ` and puts the ${n === 1 ? 'tool' : nTools(n)} in it.`),
+      h('div', { class: 'row' }, field('Name · up to 20', inp('name', one ? one.name.toUpperCase().slice(0, 20) : '', { maxlength: 20 })),
+        field('Kind of box', h('select', { class: 'in', name: 'kob' }, r.meta.kinds.map((k) => h('option', { value: k, selected: k === 'Systainer' }, k))))),
+      h('div', { class: 'row' }, field('Kind · up to 28', inp('kind', one?.kind || '', { maxlength: 28 })), field('Location', inp('loc', '', { list: 'mvlocs' })), datalist('mvlocs', locs))),
+    comp: h('div', { class: 'col', hidden: true }, // TC-R183
+      h('p', { class: 'small', style: 'margin:0' }, pre, willBe, post),
+      h('div', { class: 'row' }, field('In box · ID or name', inp('inbox', '', { list: 'mvboxes', class: 'in m', oninput: says })), h('datalist', { id: 'mvboxes' }, boxes.map((b) => h('option', { value: b.id }, b.name))),
+        field('It is a', h('select', { class: 'in', name: 'ctype', onchange: says }, Object.entries(c.COMP_TYPES).map(([k, t]) => h('option', { value: k }, t))))),
+      field('Name · optional, up to 20', inp('cname', '', { maxlength: 20 }))),
+  };
+  let mode = 'old';
+  const tabs = [['old', 'An existing box or drawer'], ['box', 'A new box'], ['comp', 'A new drawer']].map(([k, t]) =>
+    h('button', { type: 'button', 'aria-pressed': String(k === mode), 'data-k': k, onclick: () => pick(k) }, t));
+  function pick(k) {
+    mode = k;
+    for (const [key, el] of Object.entries(panes)) el.hidden = key !== k;
+    for (const b of tabs) b.setAttribute('aria-pressed', String(b.dataset.k === k));
+    panes[k].querySelector('input').focus();
+  }
+  const done = (count, where, ch, undo) => { S.sel.clear(); commit(ch); render(); offerUndo(`Moved ${nTools(count)} to ${where}`, undo); return ''; };
+  openDialog(`Move ${nTools(n)}`, [h('div', { class: 'segc', role: 'group', 'aria-label': 'Where the tools go' }, tabs), panes.old, panes.box, panes.comp], (f) => {
+    if (mode === 'box') {
+      const name = f.name.value.trim(); if (!name) return 'Give the new box a name.'; // TC-E21: no number is used
+      clearUndo();
+      let made;
+      try { made = c.itemsInNewBox(r, uids, { name, kindOfBox: f.kob.value, kind: f.kind.value, location: f.loc.value }); } catch (e) { return e.message; }
+      return done(made.undo.length, `new box ${made.box.id}`, { containers: [made.box.id], items: uids }, () => c.undoNewBoxMove(r, made)); // TC-R182
+    }
+    if (mode === 'comp') {
+      const typed = f.inbox.value.trim(); if (!typed) return 'Give the box the new drawer goes in.';
+      const box = boxOf(typed); if (!box) return `There is no ${typed.toUpperCase()}.`; // TC-E22
+      clearUndo();
+      let made;
+      try { made = c.itemsInNewComp(r, uids, box.id, { type: f.ctype.value, name: f.cname.value }); } catch (e) { return e.message; }
+      return done(made.undo.length, `new ${c.COMP_TYPES[made.comp.type].toLowerCase()} ${made.comp.id}`, { containers: [box.id], compartments: [made.comp.id], items: uids }, () => c.undoNewCompMove(r, made)); // TC-R184
+    }
     const to = f.to.value.trim().toUpperCase() || null;
     if (to && !c.getC(r, to) && !c.getComp(r, to)) return `There is no ${to}.`;
     clearUndo();
     const undo = c.moveItems(r, uids, to);
-    S.sel.clear(); commit({ items: uids }); render();
-    offerUndo(`Moved ${undo.length} ${undo.length === 1 ? 'tool' : 'tools'} to ${to || 'Loose'}`, () => c.undoMove(r, undo));
+    return done(undo.length, to || 'Loose', { items: uids }, () => c.undoMove(r, undo));
   }, 'Move');
+  says();
 }
 // ---- Systainer model (TC-S16) ----
 const BOX_W = { M: 396, L: 508, MIDI: 496, XXL: 792, MAXI: 596, S: 265, MINI: 265, XXS: 105, MICRO: 105, cart: 508, other: 512 };

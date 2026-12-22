@@ -2,6 +2,12 @@
 
 What changed in each version of [Tool Ctrl](https://woodwerd.github.io/tool-ctrl/), newest first. Versions are x-numbers while Tool Ctrl is a public beta.
 
+## x0.0.14 · 2026-12-21
+- Move, in the Items view, can now put the selected tools in a new box or a new drawer, as well as one you already have. You no longer have to make the box first.
+- A new box takes the next free number. With one tool selected it starts with that tool's name, and takes the Systainer the tool ships in when that's known.
+- A new drawer goes in the box you name, as a drawer, tray or bin, with the next number in that box.
+- Undo puts the tools back and takes the new box or drawer away again.
+
 ## x0.0.13 · 2026-11-06
 - The guide says Tool Ctrl shares its GitHub repo and token with Box Ctrl, rather than with every WOODWERD tool. Some tools now keep a repo of their own.
 
