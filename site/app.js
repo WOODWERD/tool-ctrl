@@ -220,6 +220,7 @@ function render() {
   $('cPhotos').textContent = c.fmt(S.props.length);
   $('vPhotos').hidden = S.phone || !S.props.length; // TC-R170
   if (S.view === 'photos' && (S.phone || !S.props.length)) S.view = 'boxes';
+  if (S.view !== 'items' && S.view !== 'boxes') selScope(''); // TC-R187
   for (const b of document.querySelectorAll('#views button')) b.setAttribute('aria-pressed', String(b.dataset.view === S.view));
   const finding = !!S.find.trim();
   document.body.classList.toggle('open', !finding && ((S.view === 'boxes' && !!S.box) || (S.view === 'warranty' && !!S.warSel)));
@@ -473,16 +474,46 @@ function boxDetail() {
 }
 const rd = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, v));
 
+// TC-R187: a selection belongs to the list it was made in
+function selScope(k) { if (S.selIn !== k) { S.selIn = k; S.sel.clear(); } }
+// TC-S11: the same bar in Items, an open box or drawer, and Loose
+function selBar(place) {
+  const n = S.sel.size;
+  if (!n || S.phone) return null;
+  return h('div', { class: 'selbar' }, h('b', {}, `${c.fmt(n)} selected`),
+    h('button', { type: 'button', class: 'key go', onclick: moveDialog }, 'Move to…'),
+    place && h('button', { type: 'button', class: 'key', onclick: () => takeOut(place) }, 'Take out of this box'),
+    h('button', { type: 'button', class: 'key', onclick: setFieldDialog }, 'Set field'),
+    h('button', { type: 'button', class: 'key', onclick: retireItems }, 'Retire'),
+    h('span', { style: 'flex:1' }), h('button', { type: 'button', class: 'key', onclick: () => { S.sel.clear(); render(); } }, 'Clear'));
+}
+// TC-R186: out of the box, into Loose, and nothing leaves the record
+function takeOut(place) {
+  const r = rec(), uids = [...S.sel];
+  clearUndo();
+  const undo = c.moveItems(r, uids, null);
+  S.sel.clear(); commit({ items: uids }); render();
+  offerUndo(`Took ${nOf(undo.length, 'tool')} out of ${place}, now Loose`, () => c.undoMove(r, undo));
+}
+
 function itemList(items, showPath, place) {
+  selScope(`place:${place || 'loose'}`);
   if (!items.length) return h('div', { class: 'empty' }, h('b', {}, 'Nothing here yet'),
     !S.phone && h('span', {}, 'Use Add tools to tick what is in it, or type one.'),
     !S.phone && place && h('button', { type: 'button', class: 'key', onclick: () => itemDialog(null, { place }) }, 'Type a tool'));
   const sorted = items.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const row = (it) => h('div', { class: `irow nocheck${it.uid === S.mark ? ' mark' : ''}` },
+  const pick = !S.phone, cls = pick ? 'pick' : 'nocheck'; // TC-R185; the phone is review-only
+  const box = (on, label, set) => h('span', { class: 'cb edit' }, h('input', { type: 'checkbox', checked: on, 'aria-label': label, onchange: (e) => { set(e.target.checked); render(); } }));
+  const row = (it) => h('div', { class: `irow ${cls}${S.sel.has(it.uid) ? ' on' : ''}${it.uid === S.mark ? ' mark' : ''}` },
+    pick && box(S.sel.has(it.uid), `Select ${it.name}`, (v) => { if (v) S.sel.add(it.uid); else S.sel.delete(it.uid); }),
     h('button', { type: 'button', class: 'nm', onclick: () => itemDialog(it.uid) }, h('b', {}, it.name), h('small', {}, [it.brand, showPath ? (it.looseAt || 'Loose') : ''].filter(Boolean).join(' · ') || it.tier)),
     h('span', { class: 'c-brand' }, showPath ? (it.looseAt || 'Loose') : (it.brand || 'No brand')), h('span', { class: 'c-q' }, it.qty ?? '—'), h('span', { class: 'c-war' }, statusSpan(it.warranty)));
-  const head = h('div', { class: 'ihead nocheck' }, h('span', {}, 'Tool'), h('span', {}, showPath ? 'Where' : 'Brand'), h('span', { class: 'c-q' }, 'Qty'), h('span', {}, 'Warranty'));
+  const allOn = sorted.every((i) => S.sel.has(i.uid));
+  const head = h('div', { class: `ihead ${cls}` },
+    pick && box(allOn, `Select all ${c.fmt(sorted.length)} ${sorted.length === 1 ? 'tool' : 'tools'} here`, (v) => { for (const i of sorted) { if (v) S.sel.add(i.uid); else S.sel.delete(i.uid); } }),
+    h('span', {}, 'Tool'), h('span', {}, showPath ? 'Where' : 'Brand'), h('span', { class: 'c-q' }, 'Qty'), h('span', {}, 'Warranty'));
   return h('div', { class: 'stack', style: 'gap:8px' },
+    selBar(place),
     sorted.length > 40 ? h('div', {}, head, vlist(`p:${place || 'loose'}`, sorted.map((it) => ({ el: () => row(it) })))) : h('div', { class: 'list' }, head, sorted.map(row)),
     !S.phone && place && h('div', { class: 'row' }, h('button', { type: 'button', class: 'key', onclick: () => itemDialog(null, { place }) }, 'Type a tool')));
 }
@@ -608,6 +639,7 @@ function photoPanel(x) {
 
 // ---- Items (TC-S10, TC-S11) ----
 function itemsView() {
+  selScope('items');
   const r = rec();
   const found = c.filterItems(r, c.search(r, S.q).items, S.f);
   const groups = c.groupItems(r, found, S.by, S.sort);
@@ -626,7 +658,6 @@ function itemsView() {
   const locs = [...new Set(r.containers.map((x) => x.location).filter(Boolean))].sort();
   const chips = [['tier', 'Tier'], ['location', 'Location'], ['warranty', 'Warranty']].filter(([k]) => S.f[k]).map(([k, t]) =>
     h('span', { class: 'chip' }, `${t}: ${k === 'warranty' ? c.STATUS_TEXT[S.f[k]] : S.f[k]}`, h('button', { type: 'button', 'aria-label': `Remove ${t} filter`, html: ICON.x, onclick: () => { S.f[k] = ''; render(); } })));
-  const selN = S.sel.size;
   return area(1, 'Items', 'Every tool, wherever it is', `${c.fmt(r.items.filter((i) => i.status === 'active').length)} tools`, 'ok',
     h('div', { class: 'fbar' },
       searchBox(S.q, 'Search tools, brands, serial numbers', (v) => { S.q = v; S.scroll.i = 0; render(); requestAnimationFrame(() => { const i = $('itemQ'); i.focus(); i.setSelectionRange(v.length, v.length); }); }, 'itemQ'),
@@ -637,11 +668,7 @@ function itemsView() {
     h('div', { class: 'fbar' }, chips,
       !S.phone && found.length > 0 && h('button', { type: 'button', class: 'key edit', onclick: () => { found.forEach((i) => S.sel.add(i.uid)); render(); } }, `Select all ${c.fmt(found.length)}`),
       h('span', { class: 'count' }, h('b', {}, c.fmt(found.length)), ' of ', h('b', {}, c.fmt(r.items.filter((i) => i.status === 'active').length)), ' tools')),
-    selN > 0 && !S.phone && h('div', { class: 'selbar' }, h('b', {}, `${c.fmt(selN)} selected`),
-      h('button', { type: 'button', class: 'key go', onclick: moveDialog }, 'Move to…'),
-      h('button', { type: 'button', class: 'key', onclick: setFieldDialog }, 'Set field'),
-      h('button', { type: 'button', class: 'key', onclick: retireItems }, 'Retire'),
-      h('span', { style: 'flex:1' }), h('button', { type: 'button', class: 'key', onclick: () => { S.sel.clear(); render(); } }, 'Clear')),
+    selBar(),
     rows.length ? h('div', {}, h('div', { class: 'ihead' }, h('span', {}), h('span', {}, 'Tool'), h('span', {}, 'Brand'), h('span', {}, 'Where'), h('span', { class: 'c-q' }, 'Qty'), h('span', {}, 'Warranty')), vlist('i', rows))
       : h('div', { class: 'empty' }, h('b', {}, S.q ? `No tools match “${S.q}”` : 'No tools match these filters'),
         h('span', {}, `Searched names, brands, notes and serial numbers in all ${c.fmt(r.items.length)} tools.${chips.length ? ` ${chips.length} ${chips.length === 1 ? 'filter is' : 'filters are'} on.` : ''}`),

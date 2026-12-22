@@ -199,9 +199,10 @@ textarea.in{height:auto;min-height:68px;padding:8px;resize:vertical}
 .c-q{font-family:"JetBrains Mono",monospace;text-align:right}
 .c-brand{color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .irow.nocheck,.ihead.nocheck{grid-template-columns:minmax(0,2fr) minmax(0,1fr) 44px minmax(0,1.1fr)}
+.irow.pick,.ihead.pick{grid-template-columns:34px minmax(0,2fr) minmax(0,1fr) 44px minmax(0,1.1fr)}
 @media (max-width:767px){
   .ihead{display:none}
-  .irow,.irow.nocheck{grid-template-columns:44px minmax(0,1fr) 44px}
+  .irow,.irow.nocheck,.irow.pick{grid-template-columns:44px minmax(0,1fr) 44px}
   .irow .c-brand,.irow .c-path,.irow .c-war{display:none}
   .irow .nm small{display:block}
   body.ro .irow,body.ro .irow.nocheck{grid-template-columns:minmax(0,1fr) 44px}

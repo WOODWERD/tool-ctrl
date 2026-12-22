@@ -679,3 +679,15 @@ test('TC-A66 several tools move into one new drawer, and Undo takes the drawer b
   assert.equal(c.addCompartments(r, ch.id, 'D', 1)[0].id, `${ch.id}-D${had + 1}`);
 });
 
+test('TC-A67 tools taken out of a drawer go to Loose, stay in the record, and Undo puts them back', () => {
+  const { r, ch } = withChest();
+  const d2 = `${ch.id}-D2`;
+  const [a, b, keep] = ['Pliers', 'Side cutters', 'Wire stripper'].map((name) => c.addItem(r, { name, tier: 'Hand', place: d2 }));
+  const undo = c.moveItems(r, [a.uid, b.uid], null, '2026-12-21');
+  assert.deepEqual(c.itemsIn(r, d2).map((i) => i.name), ['Wire stripper']);
+  assert.ok([a, b].every((i) => i.place === null && i.status === 'active')); assert.equal(r.items.length, 3);
+  assert.deepEqual(a.history.at(-1), { from: d2, to: 'Loose', date: '2026-12-21' });
+  c.undoMove(r, undo);
+  assert.equal(c.itemsIn(r, d2).length, 3); assert.equal(a.history.length, 0); assert.equal(keep.place, d2);
+});
+

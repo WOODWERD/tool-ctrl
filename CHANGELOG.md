@@ -2,6 +2,13 @@
 
 What changed in each version of [Tool Ctrl](https://woodwerd.github.io/tool-ctrl/), newest first. Versions are x-numbers while Tool Ctrl is a public beta.
 
+## x0.0.15 · 2026-12-21
+- Tools can now be moved or taken out from the box they're in. Each tool in an open box, a drawer or the Loose list has a checkbox, and ticking one brings up the same bar as the Items view.
+- Take out of this box sends the ticked tools to Loose. They stay in your record.
+- The checkbox in the list's heading ticks everything shown.
+- A selection is cleared when you open another box or change view, so a change never reaches tools you can't see.
+- The guide has a new section, Moving or removing a tool.
+
 ## x0.0.14 · 2026-12-21
 - Move, in the Items view, can now put the selected tools in a new box or a new drawer, as well as one you already have. You no longer have to make the box first.
 - A new box takes the next free number. With one tool selected it starts with that tool's name, and takes the Systainer the tool ships in when that's known.
