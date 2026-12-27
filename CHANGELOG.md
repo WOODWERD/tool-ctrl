@@ -2,6 +2,9 @@
 
 What changed in each version of [Tool Ctrl](https://woodwerd.github.io/tool-ctrl/), newest first. Versions are x-numbers while Tool Ctrl is a public beta.
 
+## x0.0.16 · 2026-12-27
+- The All WOODWERD tools menu now sorts the tools by what you want to do: track, label, print, review, control or plan. It's in larger type, and it adds Trace Ctrl, Grid Ctrl, WOODWERD Loop, Redline Ctrl and the Support-free library.
+
 ## x0.0.15 · 2026-12-21
 - Tools can now be moved or taken out from the box they're in. Each tool in an open box, a drawer or the Loose list has a checkbox, and ticking one brings up the same bar as the Items view.
 - Take out of this box sends the ticked tools to Loose. They stay in your record.
