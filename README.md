@@ -9,8 +9,9 @@ Tool Ctrl gives each box a permanent number, such as WW-014, and each drawer its
 - Runs in your browser and works offline. Your record stays on your device.
 - Build and change the record on a computer or iPad. A phone is for looking things up.
 - Optional: keep the record in a private GitHub repo of your own, to sync it between devices and keep a history of every change. The guide walks through it.
-- Photos are read on the device and never kept.
+- Read from photo works on the device, and the photo is never kept. Or photograph whole boxes and stacks with [Photo Ctrl](https://woodwerd.github.io/photo-ctrl/), and review what your own Claude read.
+- [Stack Ctrl](https://woodwerd.github.io/stack-ctrl/) draws your Systainers to scale from the same record.
 
-Status: x0.0.5, public beta.
+Status: public beta. What changed in each version is in the [CHANGELOG](CHANGELOG.md).
 
 Part of the WOODWERD Toolkit. MIT licence. An independent project, not affiliated with or endorsed by any toolmaker or by GitHub. Tool and box names belong to their owners and identify the tools only. Third-party parts are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
