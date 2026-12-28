@@ -2,6 +2,9 @@
 
 What changed in each version of [Tool Ctrl](https://woodwerd.github.io/tool-ctrl/), newest first. Versions are x-numbers while Tool Ctrl is a public beta.
 
+## x0.0.19 · 2026-12-27
+- The All WOODWERD tools menu lists Know Tools, guides to using hand tools correctly.
+
 ## x0.0.18 · 2026-12-27
 - The All WOODWERD tools menu lists Tool Profiles, the shared library of tool profiles.
 
