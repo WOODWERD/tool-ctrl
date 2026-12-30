@@ -2,6 +2,9 @@
 
 What changed in each version of [Tool Ctrl](https://woodwerd.github.io/tool-ctrl/), newest first. Versions are x-numbers while Tool Ctrl is a public beta.
 
+## x0.0.23 · 2026-12-29
+- The All WOODWERD tools menu lists Know 3D Printing under Know it, in place of the Support-free library.
+
 ## x0.0.22 · 2026-12-29
 - Tool Ctrl now keeps the label for each box and named drawer: its group, color, icon and contents, and whether it's New, Sent, Printed or Changed. It's off until you turn it on in Record.
 - Boxes has two new lists, Needs a label and Has a label.
