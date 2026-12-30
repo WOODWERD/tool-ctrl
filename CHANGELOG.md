@@ -2,6 +2,17 @@
 
 What changed in each version of [Tool Ctrl](https://woodwerd.github.io/tool-ctrl/), newest first. Versions are x-numbers while Tool Ctrl is a public beta.
 
+## x0.0.22 · 2026-12-29
+- Tool Ctrl now keeps the label for each box and named drawer: its group, color, icon and contents, and whether it's New, Sent, Printed or Changed. It's off until you turn it on in Record.
+- Boxes has two new lists, Needs a label and Has a label.
+- Send labels to Box Ctrl, and it tells Tool Ctrl which ones printed. A printed label turns to Changed when something on it no longer matches, with the old and the new side by side.
+- Bring in the labels, groups, colors and icons you already have in Box Ctrl. Where the two differ, you choose.
+- A new box gets an icon from its name, marked Suggested. Check icons lists what to look at.
+- Reset numbers starts the box numbers over, with a preview, a backup and Undo. Boxes with a printed label keep their number.
+- A device that was away while the numbers changed takes the new ones, and changes it hadn't sent follow their box.
+- The backup notice moved out of Boxes. It's in Record beside Export backup, with or without GitHub.
+- Fixed: two devices could each save the same record again when only its order was different.
+
 ## x0.0.21 · 2026-12-29
 - Know Tools moved to Know it, a new group in the All WOODWERD tools menu.
 

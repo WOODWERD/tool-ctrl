@@ -1,0 +1,96 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
+import * as c from '../site/core.js';import * as L from '../site/labels.js';import * as R from '../site/reset.js';import * as B from '../site/bring.js';import {suggestIcon} from '../site/match.js';import {ICONS} from '../site/icons.js';
+const clone=(v)=>JSON.parse(JSON.stringify(v)); let T=0; const at=()=>new Date(Date.UTC(2026,11,30,3,0,T++)).toISOString();
+// a small made-up shop, so these run anywhere
+function shop(){const r=c.emptyRecord('Shop','AB');
+  const a=c.addContainer(r,{name:'ROUTER'}),b=c.addContainer(r,{name:'HAND TOOLS',kind:'Hand tools'}),d=c.addContainer(r,{name:'SCREWS'}),e=c.addContainer(r,{name:'OLD'});
+  c.addCompartments(r,b.id,'D',3,['HEX KEY | CHISELS','SCREWDRIVERS','']);c.addCompartments(r,d.id,'T',1,['WOOD SCREWS']);
+  const it=(name,place,brand='')=>c.addItem(r,{name,place,brand});
+  it('OF 1400',a.id,'Festool');it('Edge guide',a.id);it('Collets',a.id);for(let i=0;i<8;i++)it(`Long router accessory ${i}`,a.id);
+  it('Chisel set','AB-002-D1');it('Hex keys','AB-002-D1');it('Driver set','AB-002-D2');it('Wood screws','AB-003-T1');
+  c.setSitsOn(r,d.id,a.id);c.retireContainer(r,e.id);r.meta.labels=L.startLabels();return r;}
+const print=(r,keys,when=at())=>({id:'p'+when,at:when,date:'2026-12-30',labels:keys.map((key)=>({key,said:L.saidNow(r,key)}))});
+test('TC-R190, TC-R191: each box and named drawer has a label, and a drawer in two parts has two',()=>{const r=shop();
+  assert.deepEqual(L.labelKeys(r),['AB-001','AB-002','AB-002-D1','AB-002-D2','AB-003','AB-003-T1']);
+  assert.deepEqual(L.rowsFrom(L.saidNow(r,'AB-002-D1')).map((x)=>[x.id,x.name]),[['AB-002-D1 <','HEX KEY'],['AB-002-D1 >','CHISELS']]);
+  assert.equal(L.groupById(r,L.groupIdOf(r,L.targetOf(r,'AB-001'))).name,'Festool');});
+test('TC-A71, TC-A72: sent, printed, and the one that failed stays Sent',()=>{const r=shop(),k=L.labelKeys(r);L.sendLabels(r,k,at());assert.equal(L.labelCounts(r).Sent,6);
+  L.applyPrints(r,[print(r,k.slice(1))]);assert.equal(L.statusOf(r,k[0]).state,'Sent');assert.equal(L.labelCounts(r).Printed,5);
+  L.applyPrints(r,[print(r,[k[0]])]);assert.deepEqual(L.labelCounts(r).needs,0);});
+test('TC-A73, TC-A74, TC-R202: only what the label lists matters',()=>{const r=shop();L.sendLabels(r,['AB-001'],at());L.applyPrints(r,[print(r,['AB-001'])]);
+  const last=r.items.find((i)=>i.name==='Long router accessory 7');c.moveItems(r,[last.uid],null);assert.equal(L.statusOf(r,'AB-001').state,'Printed');
+  const col=r.items.find((i)=>i.name==='Collets');r.items=[col,...r.items.filter((i)=>i!==col)];assert.equal(L.statusOf(r,'AB-001').state,'Printed');
+  c.moveItems(r,[col.uid],null);const s=L.statusOf(r,'AB-001');assert.equal(s.state,'Changed');assert.ok(s.diff.includes('contents'));
+  c.moveItems(r,[col.uid],'AB-001');assert.equal(L.statusOf(r,'AB-001').state,'Printed');
+  c.moveItems(r,[col.uid],null);L.keepLabel(r,['AB-001']);assert.equal(L.statusOf(r,'AB-001').state,'Printed');
+  c.getC(r,'AB-001').name='ROUTERS';assert.deepEqual(L.statusOf(r,'AB-001').diff.includes('name'),true);});
+test('TC-E23, TC-E24: edits while Sent, and between the sheet and the answer',()=>{const r=shop();L.sendLabels(r,['AB-002'],at());c.getC(r,'AB-002').name='HANDS';assert.equal(L.statusOf(r,'AB-002').state,'Sent');
+  const p=print(r,['AB-002']);c.getC(r,'AB-002').name='HAND STUFF';L.applyPrints(r,[p]);assert.equal(L.statusOf(r,'AB-002').state,'Changed');
+  L.sendLabels(r,['AB-002'],at());L.applyPrints(r,[p]);assert.equal(L.statusOf(r,'AB-002').state,'Sent','an old answer never counts twice');});
+test('TC-R198: a status set by hand isn\'t undone by an old answer',()=>{const r=shop(),p=print(r,['AB-001']);L.applyPrints(r,[p]);const u=L.setStatus(r,['AB-001'],'New',{now:at()});L.applyPrints(r,[p]);assert.equal(L.statusOf(r,'AB-001').state,'New');
+  L.undoLabels(r,u);assert.equal(L.statusOf(r,'AB-001').state,'Printed');});
+test('TC-E25: a retired box leaves both lists',()=>{const r=shop();c.retireContainer(r,'AB-002');assert.deepEqual(L.labelKeys(r),['AB-001','AB-003','AB-003-T1']);});
+const map=(r)=>Object.fromEntries(r.items.map((i)=>{const k=i.place&&c.getComp(r,i.place),b=i.place&&c.getC(r,k?k.containerId:i.place);return [i.uid,[b?.name||'',k?`${k.type}${k.n}`:'']];}));
+const noLog=(r)=>{const x=clone(r);delete x.meta.renumbers;return x;};
+test('TC-A75, TC-A77: a reset moves numbers only, and Undo is exact',()=>{const r=shop();c.addContainer(r,{name:'LAST',n:40});const was=clone(r),m=map(r);
+  const p=R.planReset(r,{by:'order'});assert.deepEqual(p.rows.map((x)=>x.to),['AB-001','AB-002','AB-003','AB-004','AB-005']);assert.equal(p.rows.at(-1).name,'OLD');
+  R.applyReset(r,p,at());assert.deepEqual(map(r),m);assert.equal(c.nextId(r),'AB-006');assert.equal(c.getC(r,'AB-003').sitsOn,'AB-001');assert.equal(c.getC(r,'AB-004').name,'LAST');
+  assert.ok(R.canUndoReset(r));assert.ok(R.undoReset(r,at()));assert.deepEqual(noLog(r),was);assert.ok(!R.canUndoReset(r));});
+test('TC-A76: printed boxes keep their number, with none used twice',()=>{const r=shop();c.addContainer(r,{name:'LAST',n:40});L.sendLabels(r,['AB-003-T1'],at());L.applyPrints(r,[print(r,['AB-003-T1'])]);c.removeNewBox(r,'AB-001');
+  const p=R.planReset(r);R.applyReset(r,p,at());assert.equal(c.getC(r,'AB-003').name,'SCREWS');assert.equal(c.getC(r,'AB-001').name,'HAND TOOLS');assert.equal(c.getC(r,'AB-002').name,'LAST');assert.equal(new Set(r.containers.map((x)=>x.id)).size,r.containers.length);assert.equal(L.statusOf(r,'AB-003-T1').state,'Printed');
+  const q=shop();c.addContainer(q,{name:'LAST',n:40});L.applyPrints(q,[print(q,['AB-040'])]);R.applyReset(q,R.planReset(q,{includePrinted:true}),at());const s=L.statusOf(q,'AB-004');assert.equal(s.state,'Changed');assert.deepEqual(s.diff,['number']);assert.ok(!R.canUndoReset(q)===false);});
+test('TC-R216: no Undo once a label prints or a box is added',()=>{const r=shop();c.removeNewBox(r,'AB-001');R.applyReset(r,R.planReset(r),at());assert.ok(R.canUndoReset(r));const q=clone(r);c.addContainer(q,{name:'N'});assert.ok(!R.canUndoReset(q));L.applyPrints(r,[print(r,['AB-001'])]);assert.ok(!R.canUndoReset(r));});
+test('TC-A78: a device that was away during a reset',()=>{const base=shop();c.addContainer(base,{name:'LAST',n:40});const remote=clone(base),local=clone(base);c.removeNewBox(remote,'AB-001');R.applyReset(remote,R.planReset(remote),at());
+  c.getC(local,'AB-040').name='LAST, EDITED';const n=c.addContainer(local,{name:'NEW HERE',n:4===5?4:41});c.addItem(local,{name:'Thing',place:n.id});c.moveItems(local,[local.items.find((i)=>i.name==='Driver set').uid],'AB-040');
+  const m=c.mergeRecords(base,local,remote);assert.equal(m.conflicts.length,0);const g=m.record;assert.equal(g.containers.filter((x)=>/^LAST/.test(x.name)).length,1);assert.equal(c.getC(g,g.containers.find((x)=>x.name==='LAST, EDITED').id).id,'AB-003');
+  assert.equal(g.items.find((i)=>i.name==='Driver set').place,'AB-003');assert.equal(new Set(g.containers.map((x)=>x.id)).size,g.containers.length);assert.equal(g.containers.filter((x)=>x.name==='HAND TOOLS').length,1);
+  const nb=g.containers.find((x)=>x.name==='NEW HERE');assert.equal(g.items.find((i)=>i.name==='Thing').place,nb.id);
+  // and again after an Undo on the other side
+  const back=clone(g);R.undoReset(back,at());const m2=c.mergeRecords(g,g,back);assert.ok(c.same(m2.record.containers.map((x)=>x.id).sort(),back.containers.map((x)=>x.id).sort()));});
+test('Away device: its new box took a number the reset gave to another',()=>{const base=shop();c.addContainer(base,{name:'LAST',n:7});c.removeNewBox(base,'AB-004');const remote=clone(base),local=clone(base);R.applyReset(remote,R.planReset(remote),at());
+  const n=c.addContainer(local,{name:'NEW',n:4});c.addItem(local,{name:'Thing',place:n.id});const g=c.mergeRecords(base,local,remote).record;assert.equal(c.getC(g,'AB-004').name,'LAST');const x=g.containers.find((q)=>q.name==='NEW');assert.equal(g.items.find((i)=>i.name==='Thing').place,x.id);assert.equal(g.containers.length,5-0);});
+test('A label printed just before a reset lands on the right box',()=>{const r=shop();c.addContainer(r,{name:'LAST',n:40});const p=print(r,['AB-040']);R.applyReset(r,R.planReset(r),at());L.applyPrints(r,[p]);assert.equal(L.statusOf(r,'AB-004').state,'Changed');});
+test('Merging labels: two devices don\'t have to ask about status',()=>{const b=shop();L.sendLabels(b,['AB-001','AB-002'],at());const l=clone(b),r=clone(b);L.applyPrints(l,[print(l,['AB-001'])]);c.getC(r,'AB-001').label.group='power';L.applyPrints(r,[print(r,['AB-002'])]);L.pickIcon(l,'AB-002','','hammer');
+  const m=c.mergeRecords(b,l,r);assert.equal(m.conflicts.length,0);assert.equal(c.getC(m.record,'AB-002').label.icon,'hammer');assert.equal(L.statusOf(m.record,'AB-001').state,'Changed');assert.ok(c.getC(m.record,'AB-002').label.printed);
+  const x=clone(b),y=clone(b);L.pickIcon(x,'AB-001','','router');L.pickIcon(y,'AB-001','','hammer');assert.deepEqual(c.mergeRecords(b,x,y).conflicts[0].what,['icon']);
+  y.meta.labels.groups.push({id:'gz',name:'New',color:'#000000'});x.meta.labels.groups[0].color='#111111';const g=c.mergeRecords(b,x,y).record.meta.labels.groups;assert.ok(g.some((q)=>q.id==='gz')&&g.some((q)=>q.color==='#111111'));});
+test('IC-9 to IC-17: suggested, picked and blank',()=>{const r=shop();L.fillIcons(r,suggestIcon);const l=(k)=>L.targetOf(r,k).holder.label;assert.equal(l('AB-001').icon,'router');assert.equal(l('AB-001').by,'suggested');assert.equal(l('AB-002-D1').left.icon,'hex-key');
+  L.pickIcon(r,'AB-001','','');c.getC(r,'AB-001').name='TRACK SAW';L.fillIcons(r,suggestIcon);L.fillIcons(r,suggestIcon,{all:true});assert.equal(l('AB-001').icon,'');assert.ok(!L.iconsToCheck(r).blank.some((x)=>x.key==='AB-001'));
+  assert.equal(l('AB-002-D2').icon,'screwdriver');c.getComp(r,'AB-002-D2').name='PLIERS';L.fillIcons(r,suggestIcon);assert.equal(l('AB-002-D2').icon,'pliers');
+  L.applyPrints(r,[print(r,['AB-002-D2'])]);c.getComp(r,'AB-002-D2').name='HAMMERS';L.fillIcons(r,suggestIcon);assert.equal(l('AB-002-D2').icon,'pliers','a printed label keeps its icon');
+  assert.deepEqual(L.newIcons(r,suggestIcon).map((x)=>[x.key,x.icon,x.printed]).filter((x)=>x[2]),[['AB-002-D2','hammer',true]]);});
+test('exportBoxCtrl follows the labels once they\'re on',()=>{const r=shop();const e=c.exportBoxCtrl(r,{compartments:true});assert.equal(e.rows,7);assert.ok(e.csv.includes('AB-002-D1 <'));});
+test('packLines matches packContents',()=>{const n=['OF 1400','Edge guide','Collets','A long name that takes up quite some room','Bits','More bits and pieces'];const {c1,c2,left}=c.packContents(n);assert.deepEqual(L.packLines(n),{c1,c2,left});});
+
+// ---- on a copy of a real list, where there is one
+const REC=process.env.REC_FILE||'',BOX=process.env.BOX_FILE||'';
+const real=fs.existsSync(REC)&&fs.existsSync(BOX)?{rec:JSON.parse(fs.readFileSync(REC)).record,box:JSON.parse(fs.readFileSync(BOX))}:null;
+test('TC-A70: every label comes over exactly as it is in Box Ctrl',{skip:!real},()=>{const r=clone(real.rec),before=clone(r),p=B.planBring(r,real.box);
+  assert.equal(p.rows.length,110);assert.equal(p.icons,88);assert.equal(p.noBox.length,16);assert.deepEqual(p.noLabel,['WW-002']);assert.deepEqual(p.differ.map((d)=>d.id),['WW-016','WW-019','WW-019-D1','WW-056','WW-069','WW-069-D3']);
+  const u=B.applyBring(r,p);let n=0;for(const {b,key,side} of p.rows){const s=L.saidNow(r,key,{whole:!side}),row=L.rowsFrom(s).find((x)=>x.id===b.id);assert.ok(row,b.id);for(const f of ['name','kind','c1','c2','groupId','icon'])assert.equal(row[f]||'',b[f]||'',`${b.id} ${f}`);n++;}assert.equal(n,110);
+  const chk=L.iconsToCheck(r);assert.equal(chk.blank.length,22);assert.equal(L.labelCounts(r).all,102);
+  L.fillIcons(r,suggestIcon,{all:true});const after=[...L.labelKeys(r)].map((k)=>L.targetOf(r,k).holder.label);assert.equal(real.box.boxes.filter((b)=>b.icon&&!/^WW-P/.test(b.id)).length,88);
+  for(const {b,key,side} of p.rows)if(b.icon){const l=L.targetOf(r,key).holder.label;assert.equal((side?l[side]:l).icon,b.icon);}
+  B.undoBring(r,u);assert.deepEqual(r,before);});
+test('TC-A75 to TC-A78 on the real record',{skip:!real},()=>{for(const by of ['order','group']){const r=clone(real.rec);B.applyBring(r,B.planBring(r,real.box));const was=clone(r),m=map(r);const p=R.planReset(r,{by});R.applyReset(r,p,at());assert.deepEqual(map(r),m);assert.equal(new Set(r.containers.map((x)=>x.id)).size,82);assert.deepEqual(r.containers.map((x)=>x.n).sort((a,b)=>a-b),[...Array(82)].map((_,i)=>i+1));
+  const away=clone(was);c.getC(away,'WW-050').notes='x';const g=c.mergeRecords(was,away,r);assert.equal(g.conflicts.length,0);assert.equal(g.record.containers.length,82);assert.equal(g.record.containers.find((x)=>x.notes==='x').name,c.getC(was,'WW-050').name);
+  R.undoReset(r,at());assert.deepEqual(noLog(r),was);}});
+// ---- boxes numbered again and some taken out in one step, as when a list is redone outside the app ----
+function redone(){const was=shop();const r=clone(was);const map=[['AB-002','AB-001'],['AB-003','AB-002']],gone=[{id:'AB-001',name:'ROUTER'},{id:'AB-004',name:'OLD'}];
+  r.containers=r.containers.filter((x)=>!gone.some((g)=>g.id===x.id));for(const i of r.items)if(i.place==='AB-001'){i.place=null;i.status='retired';}for(const x of r.containers)if(x.sitsOn==='AB-001')x.sitsOn='';
+  R.renumberAll(r,new Map(map));r.meta.counters.AB=2;const now=clone(r);r.meta.renumbers=[{at:at(),by:'group',prefix:'AB',map,gone,was:4,boxes:2}];return {was,now,r};}
+test('TC-R217: a device from before takes the new numbers, and what it had not sent goes along',()=>{const {was,r}=redone();
+  let m=c.mergeRecords(was,clone(was),r);assert.equal(m.conflicts.length,0);assert.deepEqual(m.moved,[]);assert.ok(c.same(m.record,r));assert.equal(c.nextNumber(m.record,'AB'),3);
+  const away=clone(was);c.getC(away,'AB-003').notes='mine';c.addItem(away,{name:'New chisel',place:'AB-002-D1'});c.addItem(away,{name:'Fence',place:'AB-001'});const extra=c.addContainer(away,{name:'BRAND NEW'});
+  m=c.mergeRecords(was,away,r);assert.equal(m.conflicts.length,0);assert.equal(c.getC(m.record,'AB-002').notes,'mine');assert.equal(c.getC(m.record,'AB-002').name,'SCREWS');
+  assert.equal(m.record.items.find((i)=>i.name==='New chisel').place,'AB-001-D1');assert.equal(m.record.items.find((i)=>i.name==='Fence').place,null);
+  assert.deepEqual(m.record.containers.map((x)=>x.name).sort(),['BRAND NEW','HAND TOOLS','SCREWS']);assert.ok(m.moved.some(([a,b])=>a==='AB-003'&&b==='AB-002'));assert.ok(extra.id);});
+test('TC-R217: a device that already has the new numbers does not move twice, and its higher counter gives way',()=>{const {now,r}=redone();const old=clone(now);old.meta.counters.AB=4;
+  const m=c.mergeRecords(old,clone(old),r);assert.equal(m.conflicts.length,0);assert.ok(c.same(m.record,r));assert.equal(c.nextNumber(m.record,'AB'),3);
+  const e=clone(old);c.getC(e,'AB-001').notes='x';assert.equal(c.getC(c.mergeRecords(old,e,r).record,'AB-001').notes,'x');assert.equal(R.canUndoReset(r),false);});
+test('TC-R221: contents that differ keep both, until one is picked on any device',()=>{const r=shop();L.fillIcons(r,suggestIcon,{all:true});const l=(x)=>c.getC(x,'AB-001').label||(c.getC(x,'AB-001').label={});l(r).text={c1:'Router',c2:''};l(r).ask=true;assert.deepEqual(L.toChoose(r),['AB-001']);
+  const a=clone(r),b=clone(r);L.chooseContents(a,['AB-001'],'tool');c.getC(b,'AB-003').notes='y';const m=c.mergeRecords(r,a,b).record;assert.deepEqual(L.toChoose(m),[]);assert.equal(l(m).text,undefined);
+  L.chooseContents(b,['AB-001'],'box');const n=c.mergeRecords(r,b,clone(r)).record;assert.deepEqual(L.toChoose(n),[]);assert.equal(l(n).text.c1,'Router');});
+test('The two apps share the same files',{skip:!fs.existsSync(new URL('../../box-ctrl/site/labels.js',import.meta.url))},()=>{for(const f of ['label.js','labels.js','draw.js','match.js','names.js','icons.js'])assert.equal(fs.readFileSync(new URL('../site/'+f,import.meta.url),'utf8'),fs.readFileSync(new URL('../../box-ctrl/site/'+f,import.meta.url),'utf8'),f);});
+void ICONS;
+test('TC-R213: an old copy of the app that puts the old count back does not skip numbers',()=>{const {r}=redone();r.meta.counters.AB=4;assert.equal(c.nextNumber(r,'AB'),3);const x=c.addContainer(r,{name:'NEW'});assert.equal(x.id,'AB-003');assert.equal(c.nextNumber(r,'AB'),4);});

@@ -4,7 +4,7 @@ Every tool box you own, and what's in it.
 
 **[Open Tool Ctrl](https://woodwerd.github.io/tool-ctrl/)** · [User guide](https://woodwerd.github.io/tool-ctrl/guide.html)
 
-Tool Ctrl gives each box a permanent number, such as WW-014, and each drawer its own, such as WW-014-D2. You tick off the tools in each from a list of the brands you own, type them, or read them from a photo. Search finds any tool and says exactly where it is. A Warranty view keeps serial numbers and purchase dates ready for a claim. When you want labels, Tool Ctrl exports in the format [Box Ctrl](https://woodwerd.github.io/box-ctrl/) imports.
+Tool Ctrl gives each box its own number, such as WW-014, and each drawer its own, such as WW-014-D2. You tick off the tools in each from a list of the brands you own, type them, or read them from a photo. Search finds any tool and says exactly where it is. A Warranty view keeps serial numbers and purchase dates ready for a claim. It also keeps each box's label and whether it's printed, and sends labels to [Box Ctrl](https://woodwerd.github.io/box-ctrl/), which prints them.
 
 - Runs in your browser and works offline. Your record stays on your device.
 - Build and change the record on a computer or iPad. A phone is for looking things up.

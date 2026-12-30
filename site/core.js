@@ -1,5 +1,7 @@
 // Tool Ctrl rules. No page code here: everything in this file is tested by TC-A ID.
 import { SYSTAINERS, SHIPS_IN } from './systainers.js';
+import { labelsOn, labelKeys, saidNow, rowsFrom, contentsOf, targetOf, toolsFor, groupById, mergeLabel, mergeLabelsMeta } from './labels.js';
+import { catchUp } from './reset.js';
 
 export const LIMITS = { name: 20, kind: 28, serial: 40, compName: 20, prefix: 4, id: 12, qty: 999, compN: 99, number: 999 };
 export const COMP_TYPES = { D: 'Drawer', T: 'Tray', B: 'Bin' };
@@ -45,6 +47,9 @@ export const suggestPrefix = (owner) => {
 // TC-R03, TC-R04: the next number after the highest ever used with that prefix. Retired IDs still count.
 export function nextNumber(rec, prefix) {
   let hi = rec.meta.counters[prefix] || 0;
+  // An older copy of the app can put back the count from before the numbers started over. Then the boxes themselves say what's next (TC-R213).
+  const e = (rec.meta.renumbers || []).filter((x) => x.prefix === prefix).at(-1);
+  if (e && !e.undone && hi === e.was && hi > rec.containers.length) hi = 0;
   for (const c of rec.containers) if (c.prefix === prefix && c.n > hi) hi = c.n;
   return hi + 1;
 }
@@ -605,6 +610,16 @@ export function exportBoxCtrl(rec, { compartments = false } = {}) {
     if (pk.left.length) over.push({ id, name, total: items.length, left: pk.left.length });
     rows.push([id, name.slice(0, LIMITS.name), kind.slice(0, LIMITS.kind), [pk.c1, pk.c2].filter(Boolean).join('|'), groupFor(items), icon || '', 1]);
   };
+  // With labels on, each row is a label exactly as Tool Ctrl holds it, in its own group and icon (TC-R193)
+  if (labelsOn(rec)) {
+    for (const key of labelKeys(rec)) {
+      const t = targetOf(rec, key); if (t.comp && !compartments) continue;
+      const left = contentsOf(rec, t).left, said = saidNow(rec, key);
+      if (left.length && said.parts.length === 1) over.push({ id: key, name: said.parts[0].name, total: toolsFor(rec, t).length, left: left.length });
+      for (const r of rowsFrom(said)) rows.push([r.id, r.name, r.kind, [r.c1, r.c2].filter(Boolean).join('|'), groupById(rec, r.groupId).name, r.icon, 1]);
+    }
+    return { csv: toCsv(rows), overruns: over, rows: rows.length - 1 };
+  }
   for (const c of rec.containers.filter((x) => x.status === 'active').sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))) {
     const ks = compsOf(rec, c.id);
     if (compartments && ks.length) {
@@ -787,6 +802,9 @@ const KINDS = [['containers', 'id'], ['compartments', 'id'], ['items', 'uid']];
 const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((y) => [y, x[y]])) : x));
 export const same = (a, b) => stable(a) === stable(b);
 const clone = (v) => JSON.parse(JSON.stringify(v));
+// One order for everything, the one the device's own storage gives back. Without it, a tool you add would sit in another
+// place after a reload, and two devices would keep sending each other the same record.
+export function tidy(rec) { for (const [kind, key] of KINDS) rec[kind]?.sort((a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0)); return rec; }
 const byKey = (list, key) => new Map((list || []).map((x) => [x[key], x]));
 
 // What changed between two copies of the record, for the commit message and the waiting count
@@ -802,6 +820,11 @@ export function diffRecords(base, cur) {
   d.total = KINDS.reduce((n, [k]) => n + d.added[k] + d.changed[k] + d.removed[k], 0) + (base && !same(base.meta, cur.meta) && !KINDS.some(([k]) => d.added[k] || d.changed[k] || d.removed[k]) ? 1 : 0);
   return d;
 }
+function labelsOnly(base, cur) {
+  let n = 0; const bare = (x) => { const y = { ...x }; delete y.label; return y; };
+  for (const [kind, key] of KINDS) { const B = byKey(base?.[kind], key); if ((base?.[kind] || []).length !== cur[kind].length) return 0; for (const x of cur[kind]) { const b = B.get(x[key]); if (!b) return 0; if (same(b, x)) continue; if (!same(bare(b), bare(x))) return 0; n++; } }
+  return n;
+}
 // TC-R65: one commit per sync, with a message such as "WW-067: 3 tools added"
 export function commitMessage(base, cur) {
   const d = diffRecords(base, cur);
@@ -810,7 +833,9 @@ export function commitMessage(base, cur) {
   for (const [kind] of KINDS) for (const [what, verb] of [['added', 'added'], ['changed', 'changed'], ['removed', 'removed']]) {
     const n = d[what][kind]; if (n) parts.push(`${n} ${word[kind][n === 1 ? 0 : 1]} ${verb}`);
   }
+  if ((cur.meta.renumbers || []).length > (base?.meta?.renumbers || []).length) return `Tool Ctrl: numbers reset, ${cur.meta.renumbers[cur.meta.renumbers.length - 1].map.length} boxes`;
   if (!parts.length) return 'Tool Ctrl: settings changed';
+  const only = labelsOnly(base, cur); if (only) return `Tool Ctrl: ${only} ${only === 1 ? 'label' : 'labels'} changed`;
   const boxes = [...d.boxes];
   return (boxes.length === 1 ? `${boxes[0]}: ` : boxes.length > 1 ? `${boxes.length} boxes: ` : '') + parts.join(', ');
 }
@@ -819,8 +844,13 @@ export function commitMessage(base, cur) {
 // for now and the field is listed in conflicts for the person to choose (TC-S08).
 export function mergeRecords(base, local, remote) {
   base = base || { meta: {}, containers: [], compartments: [], items: [] };
-  local = clone(local);
-  const renamed = [];
+  local = clone(local); base = clone(base); remote = clone(remote);
+  // TC-R217: numbers that started over on one side are matched on the other first
+  const before = clone(local), touched = [...diffRecords(base, local).boxes];
+  const renamed = catchUp(local, remote, base);
+  const now = new Map((remote.meta?.renumbers || []).filter((e) => !(before.meta?.renumbers || []).some((x) => x.at === e.at)).flatMap((e) => (e.undone ? [] : e.map)));
+  const moved = same(before.containers.map((x) => x.id), local.containers.map((x) => x.id)) ? [] : touched.filter((k) => now.has(k) && now.get(k) !== k).map((k) => [k, now.get(k)]);
+  catchUp(base, remote); catchUp(remote, local, base); catchUp(base, local);
   // Two devices each added a box with the same new number: the local one takes the next free number
   const Bc = byKey(base.containers, 'id'), Rc = byKey(remote.containers, 'id');
   const hi = (p) => Math.max(nextNumber(local, p), nextNumber(remote, p)) ;
@@ -856,7 +886,10 @@ export function mergeRecords(base, local, remote) {
         const lv = l[f], rv = r[f], bv = b?.[f];
         if (same(lv, rv) || same(rv, bv)) m[f] = lv;
         else if (same(lv, bv)) m[f] = rv;
-        else if (f === 'history') { const seen = new Set(); m[f] = [...(bv || []), ...lv, ...rv].filter((h) => { const s = stable(h); if (seen.has(s)) return false; seen.add(s); return true; }); }
+        else if (f === 'label') {
+          const g = mergeLabel(bv, lv, rv); m[f] = g.label;
+          if (g.clash.length) conflicts.push({ kind, key: k, field: f, local: lv, remote: rv, what: g.clash, label: k });
+        } else if (f === 'history') { const seen = new Set(); m[f] = [...(bv || []), ...lv, ...rv].filter((h) => { const s = stable(h); if (seen.has(s)) return false; seen.add(s); return true; }); }
         else if (f === 'cmax') m[f] = Object.fromEntries(Object.keys({ ...lv, ...rv }).map((t) => [t, Math.max(lv?.[t] || 0, rv?.[t] || 0)]));
         else { m[f] = lv; conflicts.push({ kind, key: k, field: f, local: lv, remote: rv, label: kind === 'items' ? l.name : k }); }
       }
@@ -866,10 +899,17 @@ export function mergeRecords(base, local, remote) {
   const lm = local.meta, rm = remote.meta, bm = base.meta || {};
   const pick = (f) => (same(lm[f], bm[f]) ? rm[f] : lm[f]);
   const counters = {};
-  for (const p of new Set([...Object.keys(lm.counters || {}), ...Object.keys(rm.counters || {})])) counters[p] = Math.max(lm.counters?.[p] || 0, rm.counters?.[p] || 0);
-  out.meta = { ...rm, ...lm, owner: pick('owner'), prefix: pick('prefix'), counters, itemSeq: Math.max(lm.itemSeq || 0, rm.itemSeq || 0),
+  for (const p of new Set([...Object.keys(lm.counters || {}), ...Object.keys(rm.counters || {})])) counters[p] = Math.max(lm.counters?.[p] || 0, rm.counters?.[p] || 0); // both sides have the same resets by now (TC-R217)
+  out.meta = { ...rm, ...lm, ...Object.fromEntries(Object.keys({ ...rm, ...lm }).map((f) => [f, pick(f)]).filter(([, v]) => v !== undefined)), counters, itemSeq: Math.max(lm.itemSeq || 0, rm.itemSeq || 0),
+    ...(lm.labels || rm.labels ? { labels: mergeLabelsMeta(bm.labels, lm.labels, rm.labels) } : {}),
+    ...(lm.renumbers || rm.renumbers ? { renumbers: mergeRenumbers(lm.renumbers, rm.renumbers) } : {}),
     prefixes: [...new Set([...(rm.prefixes || []), ...(lm.prefixes || [])])], kinds: [...new Set([...(rm.kinds || []), ...(lm.kinds || [])])] };
-  return { record: out, conflicts, renamed };
+  return { record: tidy(out), conflicts, renamed, moved };
+}
+function mergeRenumbers(a = [], b = []) {
+  const m = new Map();
+  for (const e of [...a, ...b]) { const h = m.get(e.at); if (!h) m.set(e.at, clone(e)); else if (e.undone && !h.undone) h.undone = e.undone; }
+  return [...m.values()].sort((x, y) => x.at.localeCompare(y.at));
 }
 // TC-S08: apply the person's choice for one conflicting field
 export function resolveConflict(rec, cf, keep) {

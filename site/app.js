@@ -7,6 +7,8 @@ import { client, repoError } from './github.js';
 import { syncOnce, waiting } from './sync.js';
 import { tickList as catalogList } from './catalog.js';
 import { SYSTAINERS, GENERATIONS, SHIPS_IN } from './systainers.js';
+import * as V from './labelview.js';
+import { PRINTS_PATH, readPrints, applyPrints } from './labels.js';
 import { planProposal, applyRows, reviewed, waitingProposals, summary, PROPOSALS_DIR } from './proposals.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,7 +23,7 @@ function h(tag, attrs = {}, ...kids) {
     else if (v === true) e.setAttribute(k, '');
     else e.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) e.append(kid instanceof Node ? kid : String(kid));
+  for (const kid of kids.flat(9)) if (kid != null && kid !== false) e.append(kid instanceof Node ? kid : String(kid));
   return e;
 }
 const ICON = {
@@ -39,7 +41,7 @@ const S = {
   q: '', f: { tier: '', location: '', warranty: '' }, by: 'box', sort: 'name', sel: new Set(),
   warF: '', warQ: '', warSel: '', plan: null, planFile: '', renumber: true, closeGaps: false, kindOfBox: 'Systainer', drawerRows: true, over: null, note: '',
   undo: null, phone: false, low: false, saving: false, saveFailed: false,
-  gh: null, sync: null, syncState: 'off', syncErr: null, conflict: null, choice: null, ghNote: '', connecting: false, renamedNote: '',
+  gh: null, sync: null, syncState: 'off', syncErr: null, conflict: null, choice: null, ghNote: '', connecting: false, renamedNote: '', movedNote: '',
   props: [], propI: 0, propRows: null, propSel: '', propPhoto: 0, propPics: null, propNote: '',
   find: '', findRetired: false, findOpen: {}, fromFind: '', findScroll: 0, mark: '', asked: '',
 };
@@ -51,6 +53,9 @@ const nOf = (n, one, many = one + 's') => `${c.fmt(n)} ${n === 1 ? one : many}`;
 // ---------- saving (TC-R96) ----------
 let pending = { containers: new Set(), compartments: new Set(), items: new Set() }, timer = 0, all = false;
 function commit(ch = 'all') {
+  c.tidy(rec()); // the order a reload gives, so a label's contents never change by themselves
+  const found = V.autoIcons(); // IC-1: a new name gets its icon as it's saved
+  if (found) for (const k of ['containers', 'compartments']) for (const id of found[k]) pending[k].add(id);
   rec().meta.changes += 1;
   if (ch === 'all') all = true;
   else for (const k of ['containers', 'compartments', 'items']) for (const id of ch[k] || []) pending[k].add(id);
@@ -96,7 +101,12 @@ async function syncNow() {
   await applySync(res, snap);
   if (again) { again = false; later(500); }
 }
+// A press that's under way is let through before anything is drawn again, or the button it's on would be gone when it ends
+let pressed = false;
+if (typeof addEventListener === 'function') { addEventListener('pointerdown', () => { pressed = true; }, true); for (const e of ['pointerup', 'pointercancel', 'blur']) addEventListener(e, () => setTimeout(() => { pressed = false; }, 60), true); }
+const calm = async () => { for (let i = 0; pressed && i < 40; i++) await new Promise((ok) => setTimeout(ok, 50)); };
 async function applySync(res, snap) {
+  await calm();
   if (res.status === 'error') { S.syncState = res.error.kind === 'offline' ? 'offline' : 'error'; S.syncErr = res.error; leds(); render(); return; }
   if (res.status === 'conflict') { S.conflict = res; S.syncState = 'conflict'; leds(); render(); return; }
   // Edits made while the sync ran stay, on top of what came back
@@ -104,12 +114,48 @@ async function applySync(res, snap) {
   if (snap && !c.same(snap, rec())) next = c.mergeRecords(snap, rec(), res.record).record;
   if (!c.same(next, rec())) { S.rec = next; all = true; await flush(); }
   if (res.renamed?.length) S.renamedNote = res.renamed.map(([a, b]) => `${a} was also used on another device, so this one is now ${b}.`).join(' ');
+  if (res.moved?.length) S.movedNote = `The boxes were numbered again while this device was away. What you'd changed here moved with them: ${res.moved.slice(0, 6).map(([a, b]) => `${a} is now ${b}`).join(', ')}${res.moved.length > 6 ? `, and ${res.moved.length - 6} more` : ''}.`;
   S.sync = { ...S.sync, base: res.base, sha: res.sha, lastSync: new Date().toISOString(), lastMsg: res.message || S.sync?.lastMsg || '' };
   S.syncState = 'ok'; S.syncErr = null;
   await saveSync(S.sync);
-  loadProposals();
+  if (res.wrote || res.message) chan?.postMessage({ from: 'tool-ctrl', synced: true });
+  loadProposals(); takePrints();
   leds(); render();
 }
+// BX-R226: Box Ctrl leaves its print answers beside the record, and its look for the previews here
+const SETTINGS_PATH = 'box-ctrl-settings.json', LOCAL_PRINTS = 'boxctrl.prints';
+async function takePrints() {
+  if (!V.on()) return;
+  let doc = null;
+  if (S.gh) {
+    const api = client(S.gh.repo, S.gh.token), t = await api.read(PRINTS_PATH);
+    if (t.text) doc = readPrints(t.text);
+    const set = await api.read(SETTINGS_PATH);
+    if (set.text) { try { V.keepLook(JSON.parse(set.text)); } catch { /* not settings */ } }
+  } else { try { doc = readPrints(localStorage.getItem(LOCAL_PRINTS) || ''); } catch { /* storage off */ } }
+  if (!doc || S.phone) { render(); return; }
+  await calm();
+  const done = applyPrints(rec(), doc.prints);
+  if (done.length) { clearUndo(); commit('all'); later(300); } // an Undo from before would take the print back
+  render();
+}
+// Box Ctrl may have printed while this page was out of sight
+let looked = 0;
+function lookAgain() {
+  if (document.visibilityState === 'hidden' || !rec() || Date.now() - looked < 3000) return;
+  looked = Date.now();
+  setTimeout(() => { if (S.gh) { if (!S.saving) syncNow(); } else takePrints(); }, 400);
+}
+addEventListener('focus', lookAgain);
+document.addEventListener('visibilitychange', lookAgain);
+async function resetRemote(next) { // TC-R214: one write, and only over the version this preview was made from
+  const w = await client(S.gh.repo, S.gh.token).writeRecord(next, S.sync.sha, `Tool Ctrl: numbers reset, ${nOf(next.meta.renumbers.at(-1).map.length, 'box', 'boxes')}`);
+  if (w.stale) { await syncNow(); return 'Another device changed the record just now. It\'s been brought in, and the preview above is new.'; }
+  if (w.error) return w.error.text;
+  S.sync = { ...S.sync, base: JSON.parse(JSON.stringify(next)), sha: w.sha, lastSync: new Date().toISOString(), lastMsg: 'Tool Ctrl: numbers reset' };
+  await saveSync(S.sync); chan?.postMessage({ from: 'tool-ctrl', synced: true }); return '';
+}
+async function replaceRecord(next) { S.rec = next; S.box = ''; S.place = ''; S.sel.clear(); clearUndo(); all = true; await flush(); }
 async function connect(repo, token) {
   repo = repo.trim(); token = token.trim();
   S.ghNote = repoError(repo) || (!token ? 'Paste the token from GitHub.' : '');
@@ -229,7 +275,7 @@ function render() {
   $('app').replaceChildren(...[S.asked && askedStrip(), fromPhotos, v].filter(Boolean));
   if (!finding && S.mark) requestAnimationFrame(() => document.querySelector('.irow.mark')?.scrollIntoView({ block: 'center' }));
 }
-for (const b of document.querySelectorAll('#views button')) b.onclick = () => { if (S.view === 'photos' && b.dataset.view !== 'photos') dropPics(); S.view = b.dataset.view; setFind(''); render(); };
+for (const b of document.querySelectorAll('#views button')) b.onclick = () => { V.V.mode = ''; V.V.pick = null; V.V.reset = null; V.V.bring = null; if (S.view === 'photos' && b.dataset.view !== 'photos') dropPics(); S.view = b.dataset.view; setFind(''); render(); };
 
 // ---- Find (TC-S17, TC-S18, TC-R150 to TC-R160) ----
 const fi = $('find');
@@ -274,6 +320,8 @@ function backToFind() { const q = S.fromFind, y = S.findScroll; S.fromFind = '';
 function takeAsk() {
   const q = S.asked; S.asked = '';
   try { history.replaceState(null, '', location.pathname + location.search); } catch { /* not allowed here */ }
+  const k = c.getComp(rec(), q.toUpperCase().replace(/\s*[<>]$/, '')); // a drawer's label opens its box at that drawer
+  if (k) { showBox(k.containerId, k.id); return; }
   const f = c.find(rec(), q);
   if (f.exact.length === 1) { setFind(q); showBox(f.exact[0].id); } else setFind(q);
 }
@@ -394,6 +442,10 @@ function startView() {
 // ---- Boxes (TC-U02, TC-U03) ----
 function boxesView() {
   const r = rec();
+  if (V.on() && !S.phone && V.V.mode === 'icons') return V.checkIconsView();
+  if (V.on() && !S.phone && V.V.mode === 'new') return V.newIconsView();
+  if (V.on() && !S.phone && V.V.mode === 'choose' && V.toChoose()) return V.chooseView();
+  if (V.on() && V.V.list !== 'all') return labelBoxes();
   const hits = c.search(r, S.boxQ);
   const ids = new Set(hits.containers.map((x) => x.id));
   if (S.boxQ) for (const it of hits.items) { const p = c.placeParts(r, it.place); if (p.box) ids.add(p.box); }
@@ -405,16 +457,14 @@ function boxesView() {
     rows.push({ g: true, el: () => ghead('b', g.name, g.rows.length, fo, () => fold('b', g.name)) });
     if (!fo) for (const x of g.rows) rows.push({ el: () => {
       const n = c.itemsIn(r, x.id, true).length, ks = c.compsOf(r, x.id).length;
-      return h('button', { type: 'button', class: `brow${x.id === S.box ? ' sel' : ''}${x.status === 'retired' ? ' retired' : ''}`, onclick: () => { S.box = x.id; S.place = ''; S.mark = ''; S.tick = null; dropPhoto(); render(); } },
+      return h('button', { type: 'button', class: `brow${x.id === S.box ? ' sel' : ''}${x.status === 'retired' ? ' retired' : ''}`, onclick: () => { S.box = x.id; S.place = ''; S.mark = ''; S.tick = null; V.V.pick = null; dropPhoto(); render(); } },
         h('span', { class: 'bid' }, x.id), h('span', { class: 'bnm' }, h('b', {}, x.name || 'No name'), h('small', {}, [c.modelName(x) || x.kindOfBox, ks ? `${ks} ${ks === 1 ? 'compartment' : 'compartments'}` : x.kind, x.modelFrom === 'catalog' && c.takesModel(x) ? 'check model' : '', x.status === 'retired' ? 'Retired' : ''].filter(Boolean).join(' · '))), h('span', { class: 'bn' }, c.fmt(n)));
     } });
   }
-  const sinceBackup = r.meta.changes - (r.meta.backupAt || 0);
   const list = h('section', { class: 'tier listcol' },
-    h('div', { class: 'tier-h' }, h('span', { class: 'n' }, 1), h('h2', {}, 'Boxes'), h('span', { class: 'tier-d' }, S.boxGroup === 'kind' ? 'By kind of box' : 'By location'), h('span', { class: 'tier-s ok' }, nOf(r.containers.filter((x) => x.status === 'active').length, 'box', 'boxes'))),
+    h('div', { class: 'tier-h' }, h('span', { class: 'n' }, 1), h('h2', {}, 'Boxes'), h('span', { class: 'tier-d' }, S.boxGroup === 'kind' ? 'By kind of box' : 'By location'), syncWord() || h('span', { class: 'tier-s ok' }, nOf(r.containers.filter((x) => x.status === 'active').length, 'box', 'boxes'))),
     h('div', { class: 'pad', style: 'gap:13px' },
-      S.low && h('div', { class: 'health warn' }, h('b', {}, 'Storage is running low'), h('span', {}, 'This browser says it may clear site data to make room. Export a backup now.'), h('button', { type: 'button', class: 'key', onclick: exportBackup }, 'Export backup')),
-      !S.phone && sinceBackup >= c.BACKUP_EVERY && h('div', { class: 'health warn' }, h('b', {}, `${c.fmt(sinceBackup)} changes since your last backup`), h('span', {}, 'Your record lives only in this browser. A backup keeps it safe if site data is cleared.'), h('button', { type: 'button', class: 'key', onclick: exportBackup }, 'Export backup')),
+      V.viewSeg(), movedStrip(), V.chooseStrip(), V.newIconsStrip(),
       h('div', { class: 'fbar' },
         searchBox(S.boxQ, 'Filter this list', (v) => { S.boxQ = v; S.scroll.b = 0; render(); requestAnimationFrame(() => { const i = $('boxQ'); i.focus(); i.setSelectionRange(v.length, v.length); }); }, 'boxQ'),
         pick('Group', S.boxGroup, [['location', 'Location'], ['kind', 'Kind of box'], ['none', 'None']], (v) => { S.boxGroup = v; render(); }),
@@ -424,7 +474,26 @@ function boxesView() {
       h('div', { class: 'row edit' }, h('button', { type: 'button', class: 'key', onclick: () => boxDialog() }, 'Add box'),
         S.boxQ && shown.length > 1 && h('button', { type: 'button', class: 'key', onclick: () => modelManyDialog(shown.map((x) => x.id)) }, `Set Systainer model on these ${c.fmt(shown.length)}`),
         r.containers.some((x) => x.status === 'active' && c.takesModel(x) && !x.model) && h('button', { type: 'button', class: 'key', onclick: fillModels }, 'Fill Systainer models from tools'), h('button', { type: 'button', class: 'key', onclick: () => { S.box = ''; S.tick = 'loose'; S.tickNew = true; S.tickAdded = []; if (S.tickBrand === MY) S.tickBrand = 'All'; render(); } }, 'Add standard tools'))));
-  return h('div', { class: 'split' }, list, S.tick === 'loose' && !S.box ? tickPanel('loose') : S.box ? boxDetail() : looseArea());
+  return h('div', { class: 'split' }, list, S.tick === 'loose' && !S.box ? tickPanel('loose') : V.on() && V.V.pick && !S.phone ? V.pickerPanel() || looseArea() : S.box ? boxDetail() : looseArea());
+}
+
+// TC-R223: changes GitHub hasn't got show in red here, and Record says what to do
+function syncWord() {
+  if (!S.gh || S.phone || !['error', 'conflict'].includes(S.syncState)) return null;
+  const n = waiting(S.sync?.base, rec());
+  return h('button', { type: 'button', class: 'tier-s bad', onclick: () => { S.view = 'record'; render(); scrollTo(0, 0); } }, S.syncState === 'conflict' ? 'Sync needs you' : n ? `${c.fmt(n)} not synced` : 'Not syncing');
+}
+const movedStrip = () => S.movedNote && h('div', { class: 'health ok' }, h('b', {}, 'Your changes came along'), h('span', {}, S.movedNote), h('button', { type: 'button', class: 'key', onclick: () => { S.movedNote = ''; render(); } }, 'OK'));
+function labelBoxes() { // TC-S20
+  const l = V.listBody(S.boxQ), has = V.V.list === 'has';
+  const list = h('section', { class: 'tier listcol' },
+    h('div', { class: 'tier-h' }, h('span', { class: 'n' }, 1), h('h2', {}, 'Boxes'), h('span', { class: 'tier-d' }, has ? 'Labels that are on their box' : 'Labels still to print'), syncWord() || h('span', { class: `tier-s ${has || !l.of ? 'ok' : 'warn'}` }, nOf(l.of, 'label'))),
+    h('div', { class: 'pad', style: 'gap:13px' }, V.viewSeg(), movedStrip(), V.chooseStrip(), V.newIconsStrip(), V.V.ticks.size > 0 || S.box ? null : V.sentStrip(),
+      h('div', { class: 'fbar' }, searchBox(S.boxQ, 'Filter this list', (v) => { S.boxQ = v; S.scroll[`l${V.V.list}`] = 0; render(); requestAnimationFrame(() => { const i = $('boxQ'); i.focus(); i.setSelectionRange(v.length, v.length); }); }, 'boxQ'),
+        h('span', { class: 'count' }, h('b', {}, c.fmt(l.count)), ' of ', h('b', {}, c.fmt(l.of)), ' labels')),
+      l.body, l.foot));
+  const right = V.V.pick ? V.pickerPanel() : V.V.ticks.size && !S.phone ? V.ticksPanel() : S.box ? boxDetail() : looseArea();
+  return h('div', { class: 'split' }, list, right || looseArea());
 }
 
 function looseArea() {
@@ -463,10 +532,12 @@ function boxDetail() {
         h('button', { type: 'button', class: 'key', onclick: () => boxDialog(x.id) }, 'Edit box'),
         h('span', { class: 'sp' }),
         h('button', { type: 'button', class: 'key', onclick: () => retireDialog(x.id) }, 'Retire')),
+      x.status === 'active' && V.labelPart(x.id),
       (ks.length > 0 || cur.n === 0) && h('div', { class: 'stack', style: 'gap:8px' },
         h('div', { class: 'sub' }, h('h3', {}, ks.length ? 'Compartments' : 'Contents'), h('span', { class: 'small' }, ks.length ? 'Drawers count from the top' : 'No drawers or trays. Add drawers if this box has them.')),
-        ks.length > 0 && h('div', { class: 'list' }, places.map((p) => h('button', { type: 'button', class: `crow${p.id === S.place ? ' sel' : ''}`, onclick: () => { S.place = p.id; if (S.tick) S.tick = p.id; if (S.photo && S.photo.state === 'pick') S.photo.place = p.id; render(); } },
-          h('span', { class: 'cid' }, p.id === x.id ? x.id : p.id), h('span', {}, p.name), h('span', { class: 'cn' }, c.fmt(p.n)))))),
+        ks.length > 0 && h('div', { class: 'list' }, places.map((p) => h('button', { type: 'button', class: `crow${V.on() ? ' lb' : ''}${p.id === S.place ? ' sel' : ''}`, onclick: () => { S.place = p.id; if (S.tick) S.tick = p.id; if (S.photo && S.photo.state === 'pick') S.photo.place = p.id; render(); } },
+          h('span', { class: 'cid' }, p.id === x.id ? x.id : p.id), h('span', {}, p.name), V.on() && (V.compStatus(p.id) || h('span', {})), h('span', { class: 'cn' }, c.fmt(p.n)))))),
+      x.status === 'active' && S.place !== x.id && V.labelPart(S.place, { head: `${S.place} label` }),
       S.photo && !S.phone ? photoPanel(x) : S.tick ? tickPanel(S.tick) : h('div', { class: 'stack', style: 'gap:8px' },
         h('div', { class: 'sub' }, h('h3', { class: 'mono' }, cur.id), h('span', { class: 'small' }, `${cur.name} · ${c.fmt(cur.n)} ${cur.n === 1 ? 'tool' : 'tools'}`),
           S.place !== x.id && h('button', { type: 'button', class: 'key edit', style: 'margin-left:auto', onclick: () => compDialog(S.place) }, 'Rename')),
@@ -723,13 +794,15 @@ function warrantyView() {
 // ---- Record (TC-S04, TC-S05) ----
 function recordView() {
   const r = rec(), m = r.meta;
+  if (V.V.bring && !S.phone) return V.bringView();
+  if (V.V.reset && !S.phone) return V.resetView();
   const fileIn = h('input', { type: 'file', id: 'importFile', accept: S.phone ? '.json,application/json' : '.csv,.json,.xlsx,text/csv,application/json', hidden: true, onchange: (e) => { openFile(e.target.files[0]); e.target.value = ''; } });
   const drop = h('div', { class: 'drop edit', ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'),
     ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); openFile(e.dataTransfer.files[0]); } },
     h('span', {}, 'Drop a spreadsheet (.csv) or a backup (.json) here. It opens on this device; nothing is uploaded.'), h('button', { type: 'button', class: 'key', onclick: () => { S.wantWarranty = false; fileIn.click(); } }, 'Choose file'));
   const since = m.changes - (m.backupAt || 0);
   const ie = area(1, S.phone ? 'Backup' : 'Import and export', S.phone ? 'Open a backup saved on a computer or iPad' : 'Bring a list in, send labels to Box Ctrl',
-    S.plan || S.wplan ? 'Waiting for you' : S.over ? `${S.over.length} boxes ran over` : m.lastBackup ? `Backed up ${m.lastBackup}` : 'Not backed up', S.plan || S.wplan || S.over || !m.lastBackup ? 'warn' : 'ok',
+    S.plan || S.wplan ? 'Waiting for you' : S.over ? `${S.over.length} boxes ran over` : S.gh && S.syncState === 'ok' ? 'On GitHub' : m.lastBackup ? `Backed up ${m.lastBackup}` : 'Not backed up', S.plan || S.wplan || S.over || (!m.lastBackup && !(S.gh && S.syncState === 'ok')) ? 'warn' : 'ok',
     S.note && h('div', { class: 'health bad' }, h('b', {}, 'That file didn\'t open'), h('span', {}, S.note)),
     S.plan && planPanel(), S.wplan && warrantyPanel(), S.over && overPanel(),
     fileIn, drop,
@@ -741,8 +814,8 @@ function recordView() {
       h('button', { type: 'button', class: 'key', onclick: exportForBox }, 'Export for Box Ctrl'),
       h('label', { class: 'small', style: 'display:inline-flex;gap:5px;align-items:center' }, h('input', { type: 'checkbox', checked: S.drawerRows, onchange: (e) => { S.drawerRows = e.target.checked; } }), 'Give each drawer its own row'),
       h('span', { class: 'sp' }),
-      h('button', { type: 'button', class: 'key', onclick: () => download(c.fileName('tool-ctrl-items', 'csv'), c.exportItems(r), 'text/csv') }, 'Export items'),
-      h('button', { type: 'button', class: 'key', onclick: exportBackup }, 'Export backup')),
+      h('button', { type: 'button', class: 'key', onclick: () => download(c.fileName('tool-ctrl-items', 'csv'), c.exportItems(r), 'text/csv') }, 'Export items')),
+    ...V.backupLine(),
     h('dl', { class: 'read' }, rd('Last backup', h('span', { class: 'mono' }, m.lastBackup || 'Never')), rd('Changes since', h('span', { class: 'mono' }, c.fmt(Math.max(0, since)))),
       rd('Record', h('span', { class: 'mono' }, `${nOf(r.containers.length, 'box', 'boxes')} · ${nOf(r.compartments.length, 'compartment')} · ${nOf(r.items.length, 'tool')}`))));
   const pe = h('span', { class: 'err' });
@@ -760,8 +833,9 @@ function recordView() {
         rd('Retired', h('span', { class: 'mono' }, c.fmt(r.containers.filter((x) => x.status === 'retired').length)))),
       h('div', { class: 'fbar' }, m.kinds.map((k) => h('span', { class: 'chip plain' }, k))),
       h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = e.target.k.value.trim(); if (v && !m.kinds.includes(v)) change(() => m.kinds.push(v.slice(0, 28)), {}); } },
-        h('input', { class: 'in', name: 'k', placeholder: 'Another kind of box', style: 'flex:1 1 200px;width:auto' }), h('button', { type: 'submit', class: 'key' }, 'Add kind of box'))));
-  return h('div', { class: 'split even' }, h('div', { class: 'stack', style: 'gap:21px' }, ie, numbering), githubArea());
+        h('input', { class: 'in', name: 'k', placeholder: 'Another kind of box', style: 'flex:1 1 200px;width:auto' }), h('button', { type: 'submit', class: 'key' }, 'Add kind of box')),
+      ...V.resetButtons()));
+  return h('div', { class: 'split even' }, h('div', { class: 'stack', style: 'gap:21px' }, ie, numbering), h('div', { class: 'stack', style: 'gap:21px' }, githubArea(3), V.recordArea(4)));
 }
 
 // ---- GitHub (TC-S07, TC-S08, TC-S09) ----
@@ -791,7 +865,7 @@ function githubArea() {
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'key go', onclick: async () => { const ch = S.choice; S.choice = null; await applySync({ status: 'synced', record: ch.remote, base: ch.remote, sha: ch.sha }, null); } }, 'Use GitHub\'s record'),
         h('button', { type: 'button', class: 'key', onclick: async () => {
-          if (!confirm(`Replace the record on GitHub with this device's? GitHub keeps the old one in its history.`)) return;
+          if (!await ask('Replace the record on GitHub?', 'This device\'s record takes its place. GitHub keeps the old one in its history.', 'Replace it')) return;
           const ch = S.choice; S.choice = null;
           const w = await client(S.gh.repo, S.gh.token).writeRecord(rec(), ch.sha, 'Tool Ctrl: replaced from this device'); // a plain write over GitHub's copy
           if (w.error) { S.syncErr = w.error; S.syncState = 'error'; render(); return; }
@@ -804,24 +878,25 @@ function githubArea() {
     body.push(h('div', { class: 'stack' },
       h('div', { class: 'health warn' }, h('b', {}, `${nOf(cf.conflicts.length, 'change')} made on two devices`), h('span', {}, 'The same field changed here and on another device since the last sync. Choose which to keep; everything else is already merged.')),
       cf.conflicts.map((x, i) => h('div', { class: 'panel' },
-        h('div', { class: 'sub' }, h('h3', { class: x.kind === 'items' ? '' : 'mono' }, x.label), h('span', { class: 'small' }, x.field)),
+        h('div', { class: 'sub' }, h('h3', { class: x.kind === 'items' ? '' : 'mono' }, x.label), h('span', { class: 'small' }, x.what ? `Label: ${x.what.join(' and ')}` : x.field)),
         h('div', { class: 'row', style: 'align-items:stretch' },
-          h('div', { class: 'stack', style: 'flex:1 1 200px;gap:8px' }, h('span', { class: 'micro' }, 'This device'), h('span', { class: 'mono', style: 'font-size:var(--t-cap);overflow-wrap:anywhere' }, show(x.local)),
+          h('div', { class: 'stack', style: 'flex:1 1 200px;gap:8px' }, h('span', { class: 'micro' }, 'This device'), h('span', { class: 'mono', style: 'font-size:var(--t-cap);overflow-wrap:anywhere' }, x.what ? V.sayLabel(x.local, x.what) : show(x.local)),
             h('button', { type: 'button', class: 'key', onclick: () => resolve(i, 'local') }, 'Keep this device\'s')),
-          h('div', { class: 'stack', style: 'flex:1 1 200px;gap:8px' }, h('span', { class: 'micro' }, 'GitHub'), h('span', { class: 'mono', style: 'font-size:var(--t-cap);overflow-wrap:anywhere' }, show(x.remote)),
+          h('div', { class: 'stack', style: 'flex:1 1 200px;gap:8px' }, h('span', { class: 'micro' }, 'GitHub'), h('span', { class: 'mono', style: 'font-size:var(--t-cap);overflow-wrap:anywhere' }, x.what ? V.sayLabel(x.remote, x.what) : show(x.remote)),
             h('button', { type: 'button', class: 'key', onclick: () => resolve(i, 'remote') }, 'Keep GitHub\'s')))))));
   }
   if (S.gh && !S.choice) {
     const n = waiting(S.sync?.base, rec());
     body.push(
       S.sync?.private === false && h('div', { class: 'health warn' }, h('b', {}, 'This repo is public'), h('span', {}, 'Anyone can see your record, serial numbers and where tools are kept. Make it private on GitHub.')),
+      movedStrip(),
       S.renamedNote && h('div', { class: 'health warn' }, h('b', {}, 'A box number changed'), h('span', {}, S.renamedNote), h('button', { type: 'button', class: 'key', onclick: () => { S.renamedNote = ''; render(); } }, 'OK')),
       S.syncErr && S.syncErr.kind !== 'auth' && h('div', { class: `health ${S.syncErr.kind === 'offline' ? 'warn' : 'bad'}` }, h('b', {}, S.syncErr.kind === 'offline' ? 'Offline' : 'Not synced'), h('span', {}, S.syncErr.text)),
       h('dl', { class: 'read' }, rd('Repo', h('span', { class: 'mono' }, S.gh.repo)), rd('Visibility', S.sync?.private === false ? 'Public' : S.sync?.private ? 'Private' : 'Checking'),
         rd('Last sync', h('span', { class: 'mono' }, S.sync?.lastSync ? new Date(S.sync.lastSync).toLocaleString() : 'Not yet')), rd('Last commit', h('span', { class: 'mono' }, S.sync?.lastMsg || '—')),
         rd('Waiting', h('span', { class: 'mono' }, S.phone ? 'Read only' : c.fmt(n))), rd('This device', S.phone ? 'Phone · reads only' : 'Computer or iPad')),
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'key', disabled: S.syncState === 'busy', onclick: syncNow }, 'Sync now'), h('span', { class: 'sp' }),
-        h('button', { type: 'button', class: 'key stop', onclick: () => { if (confirm('Disconnect from GitHub on this device? The token is deleted from this device. The record stays here and on GitHub.')) disconnect(); } }, 'Disconnect')),
+        h('button', { type: 'button', class: 'key stop', onclick: async () => { if (await ask('Disconnect from GitHub?', 'The token is deleted from this device. The record stays here and on GitHub.', 'Disconnect')) disconnect(); } }, 'Disconnect')),
       h('p', { class: 'small', style: 'margin:0' }, 'History lives in the repo\'s commits on GitHub, one per sync.'));
   }
   return area(3, 'GitHub', 'Your own repo, optional', st[0], st[1], ...body);
@@ -849,7 +924,7 @@ async function openFile(f, before) {
     const b = c.readBackup(text);
     if (b.error) { S.note = b.error; S.view = 'record'; render(); return; }
     const has = rec() && rec().containers.length;
-    if (has && !confirm(`Replace your record with this backup? It holds ${b.record.containers.length} boxes and ${b.record.items.length} tools. What is here now is replaced.`)) return;
+    if (has && !await ask('Replace your record with this backup?', `It holds ${b.record.containers.length} boxes and ${b.record.items.length} tools. What is here now is replaced.`, 'Replace it')) return;
     S.rec = b.record; S.box = ''; S.sel.clear(); clearUndo(); all = true; commit('all'); S.view = 'boxes'; render(); return;
   }
   if (S.phone) { S.note = 'A phone opens backups only. Import lists on a computer or iPad.'; render(); return; }
@@ -937,8 +1012,18 @@ function exportBackup() {
 
 // ---------- dialogs ----------
 const dlg = $('dlg');
+// A yes-or-no question in the page itself, which can sit on top of another dialog
+function ask(title, text, yes = 'Yes', no = 'Cancel') {
+  return new Promise((done) => {
+    const d = h('dialog', { class: 'ask', 'aria-label': title }), end = (v) => { d.close(); d.remove(); done(v); };
+    d.append(h('form', { method: 'dialog', onsubmit: (e) => { e.preventDefault(); end(true); } }, h('h2', {}, title), text && h('p', { class: 'small', style: 'margin:0' }, text),
+      h('div', { class: 'row' }, h('button', { type: 'submit', class: 'key go' }, yes), h('span', { class: 'sp' }), no && h('button', { type: 'button', class: 'key', onclick: () => end(false) }, no))));
+    d.addEventListener('cancel', (e) => { e.preventDefault(); end(false); });
+    document.body.append(d); d.showModal();
+  });
+}
 function openDialog(title, body, onsave, saveText = 'Save') {
-  const form = h('form', { method: 'dialog', onsubmit: (e) => { e.preventDefault(); const msg = onsave(form); if (msg) { err.textContent = msg; return; } dlg.close(); } });
+  const form = h('form', { method: 'dialog', onsubmit: async (e) => { e.preventDefault(); const msg = await onsave(form); if (msg) { err.textContent = msg; return; } dlg.close(); } });
   const err = h('p', { class: 'small', style: 'color:var(--fault);margin:0', role: 'alert' });
   form.append(h('h2', {}, title), ...[body].flat().filter(Boolean), err,
     h('div', { class: 'row' }, onsave && h('button', { type: 'submit', class: 'key go' }, saveText), h('span', { class: 'sp' }), h('button', { type: 'button', class: 'key', onclick: () => dlg.close() }, onsave ? 'Cancel' : 'Close')));
@@ -958,7 +1043,7 @@ function boxDialog(id) {
     field('Sits on · another box\'s ID, optional', inp('on', x?.sitsOn, { list: 'boxids', class: 'in m' })), datalist('boxids', r.containers.filter((b) => b.id !== id).map((b) => b.id)),
     field('Notes', h('textarea', { class: 'in', name: 'notes' }, x?.notes || '')),
     x && field('ID · changing it means any printed label no longer matches', inp('id', x.id, { class: 'in m' })),
-  ], (f) => {
+  ], async (f) => {
     const name = f.name.value.trim(); if (!name) return 'Give the box a name.';
     const on = f.on.value.trim().toUpperCase();
     const er = x ? c.sitsOnError(r, x.id, on) : on && !c.getC(r, on) ? `There is no ${on}.` : '';
@@ -966,7 +1051,7 @@ function boxDialog(id) {
     let box = x;
     if (!box) box = c.addContainer(r, { name, kindOfBox: f.kob.value, kind: f.kind.value, location: f.loc.value, notes: f.notes.value });
     if (x && f.id.value.trim().toUpperCase() !== x.id) {
-      if (!confirm(`Change ${x.id} to ${f.id.value.trim().toUpperCase()}? Any label already printed for ${x.id} will no longer match.`)) return 'ID not changed.';
+      if (!await ask(`Change ${x.id} to ${f.id.value.trim().toUpperCase()}?`, `Any label already printed for ${x.id} will no longer match.`, 'Change it')) return 'ID not changed.';
       const e2 = c.renameContainer(r, x.id, f.id.value.trim().toUpperCase()); if (e2) return e2;
     }
     Object.assign(box, { name: name.slice(0, 20), kindOfBox: f.kob.value, kind: f.kind.value.trim().slice(0, 28), location: f.loc.value.trim(), notes: f.notes.value, sitsOn: on });
@@ -1030,7 +1115,7 @@ function itemDialog(uid, preset = {}) {
     it && it.history.length > 0 && h('ul', { class: 'hist' }, it.history.slice(-5).map((x) => h('li', {}, `Moved from ${x.from} to ${x.to} on ${x.date}`))),
     it && h('button', { type: 'button', class: 'key stop', onclick: () => { dlg.close(); change(() => { it.status = 'retired'; }, { items: [it.uid] }); offerUndo(`Retired ${it.name}`, () => { it.status = 'active'; }); } }, 'Retire this tool'),
   ];
-  openDialog(it ? 'Edit tool' : 'Add a tool', body, (f) => {
+  openDialog(it ? 'Edit tool' : 'Add a tool', body, async (f) => {
     const name = f.name.value.trim(); if (!name) return 'Give the tool a name.';
     const place = f.place.value.trim().toUpperCase() || null;
     if (place && !c.getC(r, place) && !c.getComp(r, place)) return `There is no ${place}. Use a box or compartment ID, or leave it empty for Loose.`;
@@ -1042,7 +1127,7 @@ function itemDialog(uid, preset = {}) {
     else if (place !== t.place) c.moveItems(r, [t.uid], place);
     let qty = tier === 'Consumable' ? null : c.clampQty(f.qty.value);
     if (hasW && qty > 1) { // TC-R82
-      if (!confirm(`Warranty details belong to one tool. Split one ${name} off the ${qty}, and keep the other ${qty - 1} together?`)) return 'Set the quantity to 1, or clear the warranty details.';
+      if (!await ask('Split one off?', `Warranty details belong to one tool. Split one ${name} off the ${qty}, and keep the other ${qty - 1} together.`, 'Split it')) return 'Set the quantity to 1, or clear the warranty details.';
       const rest = c.addItem(r, { name, brand: f.brand.value, kind: f.kind.value, tier, qty: qty - 1, place, looseAt: f.looseAt.value, notes: f.notes.value, source: t.source });
       qty = 1; void rest;
     }
@@ -1366,11 +1451,15 @@ async function addProposal(f) { // TC-R173
   offerUndo(`Added ${summary(res.made)} from photos`, () => { S.rec = before; writeStatus(f, prior, `Tool Ctrl: undo ${prior.set}`).then(loadProposals); });
 }
 async function declineProposal(f) {
-  if (!confirm(`Decline every change from ${f.json.set}? Nothing is added. The proposal stays in your repo, marked Declined.`)) return;
+  if (!await ask(`Decline every change from ${f.json.set}?`, 'Nothing is added. The proposal stays in your repo, marked Declined.', 'Decline')) return;
   const ok = await writeStatus(f, reviewed(f.json, 'Declined', c.isoToday()), `Tool Ctrl: declined ${f.json.set}`);
-  if (!ok) { alert('GitHub didn\'t take the change. Try again when sync is working.'); return; }
+  if (!ok) { await ask('GitHub didn\'t take the change', 'Try again when sync is working.', 'OK', ''); return; }
   S.props = S.props.filter((p) => p !== f); S.propI = Math.min(S.propI, Math.max(0, S.props.length - 1)); S.propRows = null; dropPics(); S.propNote = ''; render();
 }
+
+// ---------- the label screens ----------
+V.setup({ h, S, rec, commit, change, render, offerUndo, clearUndo, area, rd, searchBox, vlist, icon, download, readFile, openDialog, field, openBox, ask, syncNow, exportBackup, resetRemote, replaceRecord,
+  touch: () => { all = true; }, unsent: () => waiting(S.sync?.base, rec()), syncSoon: () => { clearTimeout(timer); flush().then(() => later(100)); }, sendNow: () => { clearTimeout(timer); flush().then(() => later(100)); }, BOX_URL: '../box-ctrl/' });
 
 // ---------- start ----------
 const mq = matchMedia(`(max-width:${c.PHONE_MAX}px)`);
@@ -1384,9 +1473,11 @@ S.asked = c.askedId(location.hash); // TC-R160
   if (S.gh) { try { S.sync = await loadSync(); } catch { S.sync = null; } }
   render();
   if (S.gh && S.rec) syncNow(); // TC-R65: sync when the app opens
+  else if (S.rec) takePrints();
 })();
 // Stack Ctrl moved boxes: take its sitsOn and location into this copy, so a later save here can't put them back
 chan?.addEventListener('message', async (e) => {
+  if (e.data?.from === 'box-ctrl' && S.rec) { takePrints(); return; } // Box Ctrl has an answer for us
   if (e.data?.from !== 'stack-ctrl' || !S.rec) return;
   let fresh; try { fresh = await loadRecord(); } catch { return; }
   for (const id of e.data.ids || []) { const a = c.getC(S.rec, id), b = fresh && c.getC(fresh, id); if (a && b) { a.sitsOn = b.sitsOn; a.location = b.location; if ('standing' in b) a.standing = b.standing; } }
